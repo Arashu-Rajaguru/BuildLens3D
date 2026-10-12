@@ -106,7 +106,7 @@ export const generateTimelapseDates = (startStr, endStr) => {
 };
 
 // Client-side instant 4D simulation engine with EVM progress calculations
-export const compute4DSimulationSnapshot = (targetDateStr, elementsList = MOCK_ELEMENTS) => {
+export const compute4DSimulationSnapshot = (targetDateStr, elementsList = []) => {
   const [ty, tm, td] = (targetDateStr || PROJECT_BASELINE_DATE).split('-').map(Number);
   const targetTime = new Date(Date.UTC(ty, tm - 1, td, 12, 0, 0)).getTime();
 
@@ -115,11 +115,26 @@ export const compute4DSimulationSnapshot = (targetDateStr, elementsList = MOCK_E
   let notStartedCount = 0;
   let totalProgressAccum = 0.0;
 
-  const list = elementsList && elementsList.length > 0 ? elementsList : MOCK_ELEMENTS;
+  const list = elementsList || [];
+  if (list.length === 0) {
+    return {
+      project_id: '',
+      simulated_date: targetDateStr || PROJECT_BASELINE_DATE,
+      total_elements: 0,
+      completed_elements: 0,
+      in_progress_elements: 0,
+      not_started_elements: 0,
+      simulated_completion_percentage: 0.0,
+      discrete_completion_percentage: 0.0,
+      elements: []
+    };
+  }
 
   const simulatedItems = list.map((el) => {
-    const [sy, sm, sd] = el.planned_start.split('-').map(Number);
-    const [ey, em, ed] = el.planned_end.split('-').map(Number);
+    const startStr = el.planned_start || PROJECT_BASELINE_DATE;
+    const endStr = el.planned_end || el.planned_finish || PROJECT_FUTURE_COMPLETION;
+    const [sy, sm, sd] = startStr.split('-').map(Number);
+    const [ey, em, ed] = endStr.split('-').map(Number);
     const startTime = new Date(Date.UTC(sy, sm - 1, sd, 12, 0, 0)).getTime();
     const endTime = new Date(Date.UTC(ey, em - 1, ed, 12, 0, 0)).getTime();
 
@@ -222,9 +237,11 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState(null);
 
-  const [project, setProject] = useState(MOCK_PROJECT);
-  const [summary, setSummary] = useState(MOCK_SUMMARY);
-  const [elements, setElements] = useState(MOCK_ELEMENTS);
+  // Project Ingestion & Input-Driven State (Zero Mock Data on load)
+  const [hasProjectData, setHasProjectData] = useState(false);
+  const [project, setProject] = useState(null);
+  const [summary, setSummary] = useState(null);
+  const [elements, setElements] = useState([]);
   const [reviewDecisions, setReviewDecisions] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
   const [governanceData, setGovernanceData] = useState(null);
@@ -257,7 +274,7 @@ export default function App() {
   const [scrubberDate, setScrubberDate] = useState(PROJECT_BASELINE_DATE);
   const [isPlayingScrubber, setIsPlayingScrubber] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState(1); // 0.5, 1, 2
-  const [simulationData, setSimulationData] = useState(() => compute4DSimulationSnapshot(PROJECT_BASELINE_DATE, MOCK_ELEMENTS));
+  const [simulationData, setSimulationData] = useState(() => compute4DSimulationSnapshot(PROJECT_BASELINE_DATE, []));
   const scrubberTimerRef = useRef(null);
 
   // Review Queue State
@@ -425,11 +442,80 @@ export default function App() {
       const data = await res.json();
       setPdfAnalysisResult(data);
       setPdfAnalysisStep('Analysis complete!');
+
+      // Dynamically populate project, summary, and elements from user input
+      const extracted = data.extracted_elements || [];
+      const completedCount = extracted.filter(e => e.status === 'verified_complete').length;
+      const progressCount = extracted.filter(e => e.status === 'in_progress').length;
+      const delayedCount = extracted.filter(e => e.status === 'potentially_delayed').length;
+      const reviewCount = extracted.filter(e => e.status === 'needs_manual_review').length;
+      const notStartedCount = extracted.filter(e => !e.status || e.status === 'not_started').length;
+      const completionPct = extracted.length > 0 ? Math.round((completedCount / extracted.length) * 100) : 0;
+
+      const newProj = {
+        id: 'proj-pdf-' + (data.file_hash ? data.file_hash.substring(0, 8) : '01'),
+        name: data.project_title || 'Construction Project Schedule',
+        description: `Extracted from PDF plan: ${data.document_name || fileToUpload.name}. Parsed via BuildLens 4D OCR & Document Intelligence.`,
+        location: 'Site Zone 1',
+        timezone: 'UTC',
+        lifecycle_state: 'active'
+      };
+
+      const newSum = {
+        project_id: newProj.id,
+        project_name: newProj.name,
+        total_elements: extracted.length,
+        verified_complete: completedCount,
+        in_progress: progressCount,
+        potentially_delayed: delayedCount,
+        ahead_of_schedule: 0,
+        needs_manual_review: reviewCount,
+        not_started: notStartedCount,
+        completion_percentage: completionPct,
+        computed_at: new Date().toISOString()
+      };
+
+      const newElems = extracted.map(e => ({
+        id: e.id,
+        project_id: newProj.id,
+        element_type: e.category || e.element_type || 'Column',
+        label: e.name || e.label || e.id,
+        spatial_zone: e.spatial_zone || 'General Zone',
+        model_version_id: 'v1.0',
+        planned_start: e.planned_start,
+        planned_end: e.planned_finish || e.planned_end,
+        verification_state: e.status || 'not_started',
+        last_inspected_at: null,
+        latest_note: `Parsed from construction plan schedule (${e.duration_days ? `${e.duration_days} days` : 'planned'})`,
+        confidence: 0.95
+      }));
+
+      setProject(newProj);
+      setSummary(newSum);
+      setElements(newElems);
+      setHasProjectData(true);
     } catch (err) {
       alert(`Error analyzing PDF: ${err.message}`);
     } finally {
       setAnalyzingPdf(false);
     }
+  };
+
+  const handleClearProject = () => {
+    setProject(null);
+    setSummary(null);
+    setElements([]);
+    setHasProjectData(false);
+    setPdfAnalysisResult(null);
+    setVerificationResult(null);
+    setSelectedPlanPdfFile(null);
+    setComparisonPlanFile(null);
+    setComparisonSiteFile(null);
+    setActiveTab('overview');
+  };
+
+  const handleLoadLiveProjectFromDb = async () => {
+    await loadData('live', null, true);
   };
 
   const handleLoadSamplePdf = async () => {
@@ -589,14 +675,17 @@ export default function App() {
   };
 
   // Load all initial project data with Auto-Discovery & Resilient Fallback
-  const loadData = async (targetMode = mode, targetApiBase = null) => {
+  const loadData = async (targetMode = mode, targetApiBase = null, forceLoad = false) => {
     setLoading(true);
     setErrorMsg(null);
 
     if (targetMode === 'mock') {
-      setProject(MOCK_PROJECT);
-      setSummary(MOCK_SUMMARY);
-      setElements(MOCK_ELEMENTS);
+      if (forceLoad) {
+        setProject(MOCK_PROJECT);
+        setSummary(MOCK_SUMMARY);
+        setElements(MOCK_ELEMENTS);
+        setHasProjectData(true);
+      }
       setIsApiOnline(false);
       setLoading(false);
       return;
@@ -666,57 +755,54 @@ export default function App() {
     }
 
     if (!activeBase) {
-      console.warn('All candidate backends unreachable, falling back to mock demo mode.');
       setIsApiOnline(false);
-      setErrorMsg(`Could not connect to FastAPI backend at ${base}. Demonstrator Mock Mode active. Tap ⚙️ in header to select server.`);
-      setProject(MOCK_PROJECT);
-      setSummary(MOCK_SUMMARY);
-      setElements(MOCK_ELEMENTS);
+      setErrorMsg(`Could not connect to FastAPI backend at ${base}. Tap ⚙️ in header to select server.`);
       setLoading(false);
       return;
     }
 
-    // 3. Backend is confirmed online! Fetch project datasets
-    try {
-      setServerLatency(latencyMs);
-      setServerHealth(healthData);
-      setIsApiOnline(true);
-      setErrorMsg(null);
+    // 3. Backend is confirmed online!
+    setServerLatency(latencyMs);
+    setServerHealth(healthData);
+    setIsApiOnline(true);
+    setErrorMsg(null);
 
-      const projId = 'proj-terminal-04';
-      const [projRes, sumRes, elemRes, revRes, audRes, repRes, markRes, verRes] = await Promise.all([
-        apiFetch(`/projects/${projId}`, {}, activeBase),
-        apiFetch(`/projects/${projId}/summary`, {}, activeBase),
-        apiFetch(`/projects/${projId}/elements`, {}, activeBase),
-        apiFetch(`/projects/${projId}/reviews`, {}, activeBase),
-        apiFetch(`/projects/${projId}/audit-trail`, {}, activeBase),
-        apiFetch(`/projects/${projId}/report/summary`, {}, activeBase),
-        apiFetch(`/projects/${projId}/markers`, {}, activeBase),
-        apiFetch(`/projects/${projId}/verification-reports`, {}, activeBase)
-      ]);
+    // ONLY fetch datasets if explicitly requested or project is already active
+    if (forceLoad || hasProjectData) {
+      try {
+        const projId = 'proj-terminal-04';
+        const [projRes, sumRes, elemRes, revRes, audRes, repRes, markRes, verRes] = await Promise.all([
+          apiFetch(`/projects/${projId}`, {}, activeBase),
+          apiFetch(`/projects/${projId}/summary`, {}, activeBase),
+          apiFetch(`/projects/${projId}/elements`, {}, activeBase),
+          apiFetch(`/projects/${projId}/reviews`, {}, activeBase),
+          apiFetch(`/projects/${projId}/audit-trail`, {}, activeBase),
+          apiFetch(`/projects/${projId}/report/summary`, {}, activeBase),
+          apiFetch(`/projects/${projId}/markers`, {}, activeBase),
+          apiFetch(`/projects/${projId}/verification-reports`, {}, activeBase)
+        ]);
 
-      if (projRes.ok) setProject(await projRes.json());
-      if (sumRes.ok) setSummary(await sumRes.json());
-      if (elemRes.ok) setElements(await elemRes.json());
-      if (revRes.ok) setReviewDecisions(await revRes.json());
-      if (audRes.ok) setAuditLogs(await audRes.json());
-      if (repRes.ok) setGovernanceData(await repRes.json());
-      if (verRes && verRes.ok) setVerificationHistory(await verRes.json());
-      if (markRes.ok) {
-        const bmList = await markRes.json();
-        setBenchmarks(bmList);
-        if (bmList.length > 0 && !selectedBenchmark) setSelectedBenchmark(bmList[0]);
+        if (projRes.ok) setProject(await projRes.json());
+        if (sumRes.ok) setSummary(await sumRes.json());
+        if (elemRes.ok) {
+          const loadedElems = await elemRes.json();
+          setElements(loadedElems);
+          if (loadedElems && loadedElems.length > 0) setHasProjectData(true);
+        }
+        if (revRes.ok) setReviewDecisions(await revRes.json());
+        if (audRes.ok) setAuditLogs(await revRes.json());
+        if (repRes.ok) setGovernanceData(await repRes.json());
+        if (verRes && verRes.ok) setVerificationHistory(await verRes.json());
+        if (markRes.ok) {
+          const bmList = await markRes.json();
+          setBenchmarks(bmList);
+          if (bmList.length > 0 && !selectedBenchmark) setSelectedBenchmark(bmList[0]);
+        }
+      } catch (err) {
+        console.warn('Backend dataset fetch error:', err);
       }
-    } catch (err) {
-      console.warn('Backend dataset fetch error:', err);
-      setIsApiOnline(false);
-      setErrorMsg(`Connected to ${activeBase} but failed to load datasets: ${err.message}`);
-      setProject(MOCK_PROJECT);
-      setSummary(MOCK_SUMMARY);
-      setElements(MOCK_ELEMENTS);
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
   };
 
   // 4D Time Scrubber Handlers and Engine
@@ -951,24 +1037,24 @@ export default function App() {
   };
 
   useEffect(() => {
-    loadData(mode);
+    loadData(mode, null, false);
   }, [mode]);
 
   // Review Queue Items
   const reviewQueueElements = useMemo(() => {
-    return elements.filter(el => el.verification_state === 'needs_manual_review' || el.verification_state === 'potentially_delayed');
+    return (elements || []).filter(el => el.verification_state === 'needs_manual_review' || el.verification_state === 'potentially_delayed');
   }, [elements]);
 
   // Unique Spatial Zones
   const uniqueZones = useMemo(() => {
     const s = new Set();
-    elements.forEach(el => { if (el.spatial_zone) s.add(el.spatial_zone); });
+    (elements || []).forEach(el => { if (el.spatial_zone) s.add(el.spatial_zone); });
     return Array.from(s);
   }, [elements]);
 
   // Filter Elements for Overview
   const filteredElements = useMemo(() => {
-    return elements.filter(el => {
+    return (elements || []).filter(el => {
       const matchesState = selectedFilter === 'ALL' || el.verification_state === selectedFilter;
       const matchesZone = selectedZone === 'ALL' || el.spatial_zone === selectedZone;
       let matchesFloor = true;
@@ -976,10 +1062,11 @@ export default function App() {
       else if (selectedFloor === 'Ground') matchesFloor = (el.spatial_zone || '').includes('Ground') || el.element_type === 'Column';
       else if (selectedFloor === 'Mezzanine') matchesFloor = (el.spatial_zone || '').includes('Mezzanine') || (el.spatial_zone || '').includes('Ticket Hall');
       
+      const elLabel = el.label || el.name || el.id || '';
       const matchesSearch = searchQuery === '' ||
-        el.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        el.label.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        el.element_type.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        (el.id || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+        elLabel.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        (el.element_type || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
         (el.spatial_zone && el.spatial_zone.toLowerCase().includes(searchQuery.toLowerCase()));
 
       return matchesState && matchesZone && matchesFloor && matchesSearch;
@@ -1067,7 +1154,18 @@ export default function App() {
               </button>
             )}
 
-            <button className="refresh-btn" onClick={() => loadData(mode)} title="Refresh all data">
+            {hasProjectData && (
+              <button
+                type="button"
+                className="clear-project-header-btn"
+                onClick={handleClearProject}
+                title="Clear current project and return to clean input hub"
+              >
+                🔄 Reset / New Input
+              </button>
+            )}
+
+            <button className="refresh-btn" onClick={() => loadData(mode, null, true)} title="Refresh all data">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
               </svg>
@@ -1152,55 +1250,160 @@ export default function App() {
 
           {/* TAB 1: 4D OVERVIEW & SCHEDULE WITH SPATIAL ISOLATOR */}
           {activeTab === 'overview' && (
-            <>
-              {/* Project Hero Banner */}
-              <section className="hero-card">
-                <div className="hero-content">
-                  <div className="hero-meta">
-                    <span className="badge badge-primary">{project.id}</span>
-                    <span className="hero-tz">Timezone: {project.timezone || 'UTC'}</span>
-                  </div>
-                  <h1 className="hero-title">{project.name}</h1>
-                  <p className="hero-desc">{project.description}</p>
+            !hasProjectData ? (
+              <div className="input-hub-container">
+                {/* Hero Card */}
+                <div className="input-hub-hero">
+                  <div className="input-hub-badge">🚀 Zero Mock Data Mode &bull; Waiting for Input</div>
+                  <h1 className="input-hub-title">BuildLens 4D Construction Workspace</h1>
+                  <p className="input-hub-sub">
+                    No preloaded mock datasets. Provide a construction plan document, CAD blueprint, or field inspection photo below to initialize 4D scheduling, element parsing, and computer vision verification.
+                  </p>
                 </div>
-                <div className="hero-progress-section">
-                  <div className="progress-radial-label">
-                    <span className="progress-value">{summary.completion_percentage}%</span>
-                    <span className="progress-sub">4D Schedule Progress</span>
-                  </div>
-                  <div className="progress-track">
-                    <div
-                      className="progress-fill"
-                      style={{ width: `${Math.min(100, summary.completion_percentage)}%` }}
-                    />
-                  </div>
-                </div>
-              </section>
 
-              {/* 4D KPI Summary Cards */}
-              <section className="kpi-grid">
-                <div className="kpi-card">
-                  <div className="kpi-label">Total BIM Elements</div>
-                  <div className="kpi-number">{summary.total_elements}</div>
-                  <div className="kpi-foot">Structural Scope</div>
+                {/* Input Method Grid */}
+                <div className="input-hub-grid">
+                  {/* Option 1: PDF Plan & Schedule Analyzer (Primary) */}
+                  <div className="input-card primary-method">
+                    <div className="input-card-top">
+                      <div className="input-card-icon">📄</div>
+                      <h3 className="input-card-heading">
+                        1. Construction Plan PDF Analyzer
+                        <span className="badge badge-primary">Recommended</span>
+                      </h3>
+                      <p className="input-card-desc">
+                        Upload your PDF construction plan (Gantt schedule, blueprint, or structural specification). PyMuPDF OCR will parse project milestones, calculate start/finish windows, and map 3D BIM structural elements.
+                      </p>
+                    </div>
+
+                    <div className="input-card-actions">
+                      <input
+                        ref={pdfInputRef}
+                        type="file"
+                        accept=".pdf,application/pdf"
+                        style={{ display: 'none' }}
+                        onChange={(e) => {
+                          handlePdfFileSelect(e);
+                          if (e.target.files && e.target.files[0]) {
+                            handleAnalyzePlanPdf(e.target.files[0]);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary input-quick-btn"
+                        onClick={() => pdfInputRef.current && pdfInputRef.current.click()}
+                        disabled={analyzingPdf}
+                      >
+                        {analyzingPdf ? '⏳ Analyzing Construction Plan...' : '📁 Upload & Analyze Plan PDF'}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="btn btn-secondary input-quick-btn"
+                        onClick={handleLoadSamplePdf}
+                        disabled={analyzingPdf}
+                        title="Load official Metro Terminal Construction Plan PDF with 6 milestones and 8 BIM elements"
+                      >
+                        ⚡ Test with Metro Terminal Plan PDF (1-Click)
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Option 2: Computer Vision Plan & Site Photo Verification */}
+                  <div className="input-card">
+                    <div className="input-card-top">
+                      <div className="input-card-icon">📸</div>
+                      <h3 className="input-card-heading">2. Computer Vision Dual Verification</h3>
+                      <p className="input-card-desc">
+                        Verify on-site progress against architectural blueprints. Upload a 2D floor plan and a site photo to compute structural alignment, contour overlay, and field completion percentages.
+                      </p>
+                    </div>
+
+                    <div className="input-card-actions">
+                      <button
+                        type="button"
+                        className="btn btn-primary input-quick-btn"
+                        onClick={() => setActiveTab('image_verification')}
+                      >
+                        🔬 Open Dual Asset CV Verification &rarr;
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Option 3: Ingest Existing Database Project */}
+                  <div className="input-card">
+                    <div className="input-card-top">
+                      <div className="input-card-icon">🏗️</div>
+                      <h3 className="input-card-heading">3. Connect to Database Project</h3>
+                      <p className="input-card-desc">
+                        If you have already initialized project records in your local FastAPI database, click below to query and populate existing records.
+                      </p>
+                    </div>
+
+                    <div className="input-card-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary input-quick-btn"
+                        onClick={handleLoadLiveProjectFromDb}
+                        disabled={loading}
+                      >
+                        📂 Ingest Metro Station Box from Live DB
+                      </button>
+                    </div>
+                  </div>
                 </div>
-                <div className="kpi-card" style={{ borderLeft: '4px solid #059669' }}>
-                  <div className="kpi-label">Verified Complete</div>
-                  <div className="kpi-number" style={{ color: '#059669' }}>{summary.verified_complete}</div>
-                  <div className="kpi-foot">Accepted by Field & BIM</div>
-                </div>
-                <div className="kpi-card" style={{ borderLeft: '4px solid #d97706' }}>
-                  <div className="kpi-label">In Progress</div>
-                  <div className="kpi-number" style={{ color: '#d97706' }}>{summary.in_progress}</div>
-                  <div className="kpi-foot">Active on Site</div>
-                </div>
-                <div className="kpi-card" style={{ borderLeft: '4px solid #dc2626' }}>
-                  <div className="kpi-label">Potentially Delayed</div>
-                  <div className="kpi-number" style={{ color: '#dc2626' }}>{summary.potentially_delayed}</div>
-                  <div className="kpi-foot">Milestone Overdue</div>
-                </div>
-                <div className="kpi-card" style={{ borderLeft: '4px solid #7c3aed' }}>
-                  <div className="kpi-label">Needs Manual Review</div>
+              </div>
+            ) : (
+              <>
+                {/* Project Hero Banner */}
+                <section className="hero-card">
+                  <div className="hero-content">
+                    <div className="hero-meta">
+                      <span className="badge badge-primary">{project?.id}</span>
+                      <span className="hero-tz">Timezone: {project?.timezone || 'UTC'}</span>
+                    </div>
+                    <h1 className="hero-title">{project?.name}</h1>
+                    <p className="hero-desc">{project?.description}</p>
+                  </div>
+                  <div className="hero-progress-section">
+                    <div className="progress-radial-label">
+                      <span className="progress-value">{summary?.completion_percentage || 0}%</span>
+                      <span className="progress-sub">4D Schedule Progress</span>
+                    </div>
+                    <div className="progress-track">
+                      <div
+                        className="progress-fill"
+                        style={{ width: `${Math.min(100, summary?.completion_percentage || 0)}%` }}
+                      />
+                    </div>
+                  </div>
+                </section>
+
+                {/* 4D KPI Summary Cards */}
+                <section className="kpi-grid">
+                  <div className="kpi-card">
+                    <div className="kpi-label">Total BIM Elements</div>
+                    <div className="kpi-number">{summary?.total_elements || 0}</div>
+                    <div className="kpi-foot">Structural Scope</div>
+                  </div>
+                  <div className="kpi-card" style={{ borderLeft: '4px solid #059669' }}>
+                    <div className="kpi-label">Verified Complete</div>
+                    <div className="kpi-number" style={{ color: '#059669' }}>{summary?.verified_complete || 0}</div>
+                    <div className="kpi-foot">Accepted by Field & BIM</div>
+                  </div>
+                  <div className="kpi-card" style={{ borderLeft: '4px solid #d97706' }}>
+                    <div className="kpi-label">In Progress</div>
+                    <div className="kpi-number" style={{ color: '#d97706' }}>{summary?.in_progress || 0}</div>
+                    <div className="kpi-foot">Active on Site</div>
+                  </div>
+                  <div className="kpi-card" style={{ borderLeft: '4px solid #dc2626' }}>
+                    <div className="kpi-label">Potentially Delayed</div>
+                    <div className="kpi-number" style={{ color: '#dc2626' }}>{summary?.potentially_delayed || 0}</div>
+                    <div className="kpi-foot">Milestone Overdue</div>
+                  </div>
+                  <div className="kpi-card" style={{ borderLeft: '4px solid #7c3aed' }}>
+                    <div className="kpi-label">Needs Manual Review</div>
                   <div className="kpi-number" style={{ color: '#7c3aed' }}>{summary.needs_manual_review}</div>
                   <div className="kpi-foot">Occluded or Low Conf.</div>
                 </div>
@@ -1358,7 +1561,7 @@ export default function App() {
                 </div>
               </section>
             </>
-          )}
+          ))}
 
           {/* TAB: BUILDING PLAN & IMAGE VERIFICATION (FR-026, FR-027, FR-030) */}
           {activeTab === 'image_verification' && (
@@ -2274,8 +2477,24 @@ export default function App() {
           )}
 
           {/* TAB 2: 4D TIME-LAPSE SCHEDULE SCRUBBER */}
-          {activeTab === 'scrubber' && (() => {
-            const milestone = getMilestoneInfo(scrubberDate);
+          {activeTab === 'scrubber' && (
+            !hasProjectData ? (
+              <div className="input-empty-tab-banner">
+                <div className="input-empty-icon">⏳</div>
+                <h3 className="input-empty-title">No 4D Schedule Loaded Yet</h3>
+                <p className="input-empty-desc">
+                  The 4D Time-Lapse Scrubber simulates construction milestones between project dates. Please upload a Construction Plan PDF or Blueprint in the Input Hub to generate your timeline.
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setActiveTab('overview')}
+                >
+                  🚀 Go to Construction Input Hub
+                </button>
+              </div>
+            ) : (() => {
+              const milestone = getMilestoneInfo(scrubberDate);
             const totalTimelapseDays = Math.max(1, timelapseDates.length - 1);
             const timelinePercent = Math.min(100, Math.max(0, Math.round((currentDateIndex / totalTimelapseDays) * 100)));
             const isToday = scrubberDate === PROJECT_BASELINE_DATE;
@@ -2654,7 +2873,7 @@ export default function App() {
                 </div>
               </div>
             );
-          })()}
+          })())}
 
           {/* TAB 3: MANUAL REVIEW QUEUE (SRS FR-022, FR-024) */}
           {activeTab === 'review_queue' && (
