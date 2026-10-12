@@ -87,8 +87,23 @@ def verify_building_image_or_plan(
     scaffolding_confidence = 0.0
     scaffolding_box = []
 
+    rendered_file_path = file_path
+    if original_filename.lower().endswith(".pdf") or file_bytes.startswith(b"%PDF"):
+        try:
+            import pymupdf
+            doc = pymupdf.open(stream=file_bytes, filetype="pdf")
+            if len(doc) > 0:
+                pix = doc[0].get_pixmap(dpi=150)
+                png_name = f"{suffix}_rendered.png"
+                rendered_file_path = os.path.join(UPLOAD_DIR, png_name)
+                pix.save(rendered_file_path)
+                media_url = f"/uploads/{png_name}"
+                plan_type = "floor_plan"
+        except Exception:
+            pass
+
     try:
-        with Image.open(file_path) as img:
+        with Image.open(rendered_file_path) as img:
             img_width, img_height = img.size
             img_format = img.format or "JPEG"
             ai_features = building_ai_model.extract_image_features(img)
@@ -339,12 +354,27 @@ def compare_plan_and_building_image(
     plan_media_url = f"/uploads/{safe_plan_name}"
     image_media_url = f"/uploads/{safe_image_name}"
 
+    # Render PDF construction plan to image if PDF format is uploaded
+    rendered_plan_img_path = plan_file_path
+    if plan_filename.lower().endswith(".pdf") or plan_bytes.startswith(b"%PDF"):
+        try:
+            import pymupdf
+            doc = pymupdf.open(stream=plan_bytes, filetype="pdf")
+            if len(doc) > 0:
+                pix = doc[0].get_pixmap(dpi=150)
+                png_name = f"{suffix}_plan_rendered.png"
+                rendered_plan_img_path = os.path.join(UPLOAD_DIR, png_name)
+                pix.save(rendered_plan_img_path)
+                plan_media_url = f"/uploads/{png_name}"
+        except Exception:
+            pass
+
     # 3. Read image dimensions
     plan_width, plan_height, plan_format = 1920, 1080, "JPEG"
     image_width, image_height, image_format = 1920, 1080, "JPEG"
 
     try:
-        with Image.open(plan_file_path) as p_img:
+        with Image.open(rendered_plan_img_path) as p_img:
             plan_width, plan_height = p_img.size
             plan_format = p_img.format or "JPEG"
     except Exception:
@@ -366,7 +396,7 @@ def compare_plan_and_building_image(
         elements = db.query(BIMElement).filter(BIMElement.project_id == project_id).all()
 
     # 5. Run AI Cross-Comparison Model
-    with Image.open(plan_file_path) as p_img, Image.open(image_file_path) as s_img:
+    with Image.open(rendered_plan_img_path) as p_img, Image.open(image_file_path) as s_img:
         ai_res = building_ai_model.compare_plan_and_site_image(p_img, s_img, elements)
 
     detected_results: List[ImageVerificationElementResult] = []

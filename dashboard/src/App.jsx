@@ -300,6 +300,15 @@ export default function App() {
   const [isAppInstalled, setIsAppInstalled] = useState(false);
   const [showInstallGuide, setShowInstallGuide] = useState(false);
 
+  // Construction Plan PDF & Schedule Intelligence State
+  const [selectedPlanPdfFile, setSelectedPlanPdfFile] = useState(null);
+  const [analyzingPdf, setAnalyzingPdf] = useState(false);
+  const [pdfAnalysisResult, setPdfAnalysisResult] = useState(null);
+  const [pdfSyncSuccess, setPdfSyncSuccess] = useState(null);
+  const [applyingPdfSchedule, setApplyingPdfSchedule] = useState(false);
+  const [pdfAnalysisStep, setPdfAnalysisStep] = useState('');
+  const pdfInputRef = useRef(null);
+
   useEffect(() => {
     const handleBeforeInstall = (e) => {
       e.preventDefault();
@@ -340,7 +349,11 @@ export default function App() {
     const file = e.target.files?.[0];
     if (file) {
       setComparisonPlanFile(file);
-      setComparisonPlanPreviewUrl(URL.createObjectURL(file));
+      if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+        setComparisonPlanPreviewUrl('pdf_doc');
+      } else {
+        setComparisonPlanPreviewUrl(URL.createObjectURL(file));
+      }
       setVerificationResult(null);
     }
   };
@@ -358,8 +371,115 @@ export default function App() {
     const file = e.target.files?.[0];
     if (file) {
       setVerificationFile(file);
-      setVerificationPreviewUrl(URL.createObjectURL(file));
+      if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+        setVerificationPreviewUrl('pdf_doc');
+      } else {
+        setVerificationPreviewUrl(URL.createObjectURL(file));
+      }
       setVerificationResult(null);
+    }
+  };
+
+  // PDF Plan Analyzer Handlers
+  const handlePdfFileSelect = (e) => {
+    if (e.target.files && e.target.files[0]) {
+      const f = e.target.files[0];
+      if (!f.name.toLowerCase().endsWith('.pdf') && f.type !== 'application/pdf') {
+        alert("Please select a valid PDF construction plan (.pdf)");
+        return;
+      }
+      setSelectedPlanPdfFile(f);
+      setPdfAnalysisResult(null);
+      setPdfSyncSuccess(null);
+    }
+  };
+
+  const handleAnalyzePlanPdf = async (customFile = null) => {
+    const fileToUpload = customFile || selectedPlanPdfFile;
+    if (!fileToUpload) {
+      alert("Please select a construction plan PDF file first.");
+      return;
+    }
+
+    setAnalyzingPdf(true);
+    setPdfSyncSuccess(null);
+    setPdfAnalysisStep('Parsing PDF pages and document structure...');
+    try {
+      const projId = 'proj-terminal-04';
+      const formData = new FormData();
+      formData.append('pdf_file', fileToUpload);
+
+      setTimeout(() => setPdfAnalysisStep('Extracting timeline milestones, dates & critical path...'), 600);
+      setTimeout(() => setPdfAnalysisStep('Mapping BIM structural elements & spatial zones...'), 1200);
+
+      const res = await apiFetch(`/projects/${projId}/analyze-plan-pdf`, {
+        method: 'POST',
+        body: formData
+      }, apiBaseUrl, 30000);
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to analyze construction plan PDF.');
+      }
+
+      const data = await res.json();
+      setPdfAnalysisResult(data);
+      setPdfAnalysisStep('Analysis complete!');
+    } catch (err) {
+      alert(`Error analyzing PDF: ${err.message}`);
+    } finally {
+      setAnalyzingPdf(false);
+    }
+  };
+
+  const handleLoadSamplePdf = async () => {
+    setAnalyzingPdf(true);
+    setPdfSyncSuccess(null);
+    setPdfAnalysisStep('Fetching official Metro Terminal construction plan PDF...');
+    try {
+      const resPdf = await apiFetch('/sample-construction-plan-pdf', {}, apiBaseUrl);
+      if (!resPdf.ok) throw new Error('Could not retrieve sample PDF.');
+      const blob = await resPdf.blob();
+      const sampleFile = new File([blob], 'Central_Terminal_Metro_Construction_Plan_Schedule.pdf', { type: 'application/pdf' });
+      setSelectedPlanPdfFile(sampleFile);
+
+      await handleAnalyzePlanPdf(sampleFile);
+    } catch (err) {
+      alert(`Error loading sample PDF: ${err.message}`);
+      setAnalyzingPdf(false);
+    }
+  };
+
+  const handleApplyPdfSchedule = async () => {
+    if (!pdfAnalysisResult || !pdfAnalysisResult.extracted_elements) {
+      alert("No extracted schedule elements available to apply.");
+      return;
+    }
+
+    setApplyingPdfSchedule(true);
+    try {
+      const projId = 'proj-terminal-04';
+      const res = await apiFetch(`/projects/${projId}/apply-pdf-schedule`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          extracted_elements: pdfAnalysisResult.extracted_elements,
+          schedule_summary: pdfAnalysisResult.schedule_summary
+        })
+      }, apiBaseUrl, 10000);
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to sync schedule.');
+      }
+
+      const resData = await res.json();
+      setPdfSyncSuccess(resData.message || 'Schedule successfully synchronized!');
+      await loadData(mode);
+    } catch (err) {
+      alert(`Error applying schedule: ${err.message}`);
+    } finally {
+      setApplyingPdfSchedule(false);
     }
   };
 
@@ -971,6 +1091,12 @@ export default function App() {
             onClick={() => setActiveTab('image_verification')}
           >
             📸 Verify Building Plan / Image (FR-026/030)
+          </button>
+          <button
+            className={`tab-link ${activeTab === 'pdf_analyzer' ? 'active' : ''}`}
+            onClick={() => setActiveTab('pdf_analyzer')}
+          >
+            📑 PDF Plan & Schedule Analyzer
           </button>
           <button
             className={`tab-link ${activeTab === 'scrubber' ? 'active' : ''}`}
@@ -1843,6 +1969,304 @@ export default function App() {
                         </a>
                       </div>
                     ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB: PDF CONSTRUCTION PLAN & SCHEDULE ANALYZER */}
+          {activeTab === 'pdf_analyzer' && (
+            <div className="pdf-analyzer-layout">
+              {/* Header Card */}
+              <div className="verification-card">
+                <div className="verification-header">
+                  <div>
+                    <h2 className="section-title">📑 Construction Plan PDF & Schedule Intelligence</h2>
+                    <p className="section-sub">
+                      Upload construction plan PDFs, architectural drawings, or milestone schedules. Our document intelligence engine parses project timelines, milestones, critical path activities, extracts BIM structural elements, and renders high-resolution sheet previews.
+                    </p>
+                  </div>
+                  <div className="pdf-badge-tag">
+                    <span className="badge badge-primary">PyMuPDF / OCR Intelligence</span>
+                  </div>
+                </div>
+
+                {/* Upload Zone & Action Controls */}
+                <div className="pdf-upload-panel">
+                  <div
+                    className={`pdf-dropzone ${selectedPlanPdfFile ? 'has-file' : ''}`}
+                    onClick={() => pdfInputRef.current && pdfInputRef.current.click()}
+                  >
+                    <input
+                      ref={pdfInputRef}
+                      type="file"
+                      accept=".pdf,application/pdf"
+                      style={{ display: 'none' }}
+                      onChange={handlePdfFileSelect}
+                    />
+                    <div className="pdf-dropzone-icon">📁</div>
+                    {selectedPlanPdfFile ? (
+                      <div className="pdf-selected-info">
+                        <div className="pdf-filename">{selectedPlanPdfFile.name}</div>
+                        <div className="pdf-filesize">
+                          {(selectedPlanPdfFile.size / 1024).toFixed(1)} KB &bull; PDF Construction Document
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          style={{ marginTop: '0.5rem' }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (pdfInputRef.current) pdfInputRef.current.click();
+                          }}
+                        >
+                          🔄 Choose Different PDF
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="pdf-dropzone-prompt">
+                        <p className="drop-title">Drop your Construction Plan PDF here, or click to browse</p>
+                        <p className="drop-hint">Supports Gantt schedules, 2D floor plans, elevation sheets, structural blueprints</p>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="pdf-action-controls">
+                    <div className="pdf-action-buttons">
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={!selectedPlanPdfFile || analyzingPdf}
+                        onClick={() => handleAnalyzePlanPdf()}
+                      >
+                        {analyzingPdf ? '⏳ Analyzing Construction Plan...' : '🔍 Analyze PDF & Extract Schedule'}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={analyzingPdf}
+                        onClick={handleLoadSamplePdf}
+                        title="Load official Metro Terminal Construction Plan PDF with 5 milestone phases and 12 BIM elements"
+                      >
+                        ⚡ Load Sample Plan PDF (1-Click Demo)
+                      </button>
+                    </div>
+
+                    {analyzingPdf && (
+                      <div className="pdf-analyzing-progress">
+                        <div className="spinner-border" />
+                        <span className="analyzing-text">{pdfAnalysisStep || 'Processing construction plan...'}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Sync Success Feedback Banner */}
+              {pdfSyncSuccess && (
+                <div className="alert-success-banner" style={{ margin: '1rem 0', padding: '1rem 1.25rem', borderRadius: '10px', background: 'rgba(16, 185, 129, 0.15)', border: '1px solid rgba(16, 185, 129, 0.4)', color: '#10b981', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                    <span style={{ fontSize: '1.5rem' }}>✅</span>
+                    <div>
+                      <strong>Schedule Synchronized Successfully!</strong>
+                      <div style={{ fontSize: '0.875rem', opacity: 0.9 }}>{pdfSyncSuccess.message}</div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => setActiveTab('scrubber')}
+                  >
+                    View in 4D Time-Lapse Scrubber &rarr;
+                  </button>
+                </div>
+              )}
+
+              {/* Analysis Results View */}
+              {pdfAnalysisResult && (
+                <div className="pdf-results-container">
+                  {/* Executive KPI Grid */}
+                  <div className="pdf-kpi-grid">
+                    <div className="kpi-card">
+                      <div className="kpi-label">Project Title</div>
+                      <div className="kpi-value text-ellipsis" title={pdfAnalysisResult.project_title || 'Construction Project'}>
+                        {pdfAnalysisResult.project_title || 'Central Terminal Metro Station'}
+                      </div>
+                      <div className="kpi-sub">Document Pages: {pdfAnalysisResult.total_pages}</div>
+                    </div>
+
+                    <div className="kpi-card">
+                      <div className="kpi-label">Project Timeline Window</div>
+                      <div className="kpi-value">
+                        {pdfAnalysisResult.timeline_schedule?.start_date || 'N/A'} &rarr; {pdfAnalysisResult.timeline_schedule?.completion_date || 'N/A'}
+                      </div>
+                      <div className="kpi-sub">
+                        {pdfAnalysisResult.timeline_schedule?.total_duration_days
+                          ? `${pdfAnalysisResult.timeline_schedule.total_duration_days} Planned Calendar Days`
+                          : 'Computed from schedule'}
+                      </div>
+                    </div>
+
+                    <div className="kpi-card">
+                      <div className="kpi-label">Milestone Phases</div>
+                      <div className="kpi-value" style={{ color: '#3b82f6' }}>
+                        {pdfAnalysisResult.timeline_schedule?.milestones?.length || 0} Phases
+                      </div>
+                      <div className="kpi-sub">
+                        Critical Path: {pdfAnalysisResult.timeline_schedule?.critical_path?.length || 0} tasks
+                      </div>
+                    </div>
+
+                    <div className="kpi-card">
+                      <div className="kpi-label">BIM Elements Identified</div>
+                      <div className="kpi-value" style={{ color: '#10b981' }}>
+                        {pdfAnalysisResult.extracted_elements?.length || 0} Elements
+                      </div>
+                      <div className="kpi-sub">
+                        Zones: {pdfAnalysisResult.spatial_zones_detected?.join(', ') || 'General'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Sync Action Header */}
+                  <div className="pdf-sync-bar" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '1rem 1.25rem', background: 'var(--card-bg, #1e293b)', borderRadius: '10px', border: '1px solid rgba(255,255,255,0.08)', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
+                    <div>
+                      <h4 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 600 }}>Sync Extracted Schedule to Live 4D Engine</h4>
+                      <p style={{ margin: 0, fontSize: '0.85rem', color: '#94a3b8' }}>
+                        Apply these {pdfAnalysisResult.extracted_elements?.length || 0} BIM elements and {pdfAnalysisResult.timeline_schedule?.milestones?.length || 0} milestones directly to the project database and 4D scrubber.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={applyingPdfSchedule}
+                      onClick={handleApplyPdfSchedule}
+                    >
+                      {applyingPdfSchedule ? '⏳ Applying...' : '⚡ Apply & Sync to 4D Time-Lapse'}
+                    </button>
+                  </div>
+
+                  {/* Two Column Section: Sheet Preview + Milestones */}
+                  <div className="pdf-two-col-layout">
+                    {/* Left: High-Resolution Rendered Plan Sheet */}
+                    <div className="pdf-sheet-card">
+                      <div className="pdf-card-title">
+                        <span>🖼️ Rendered Plan Sheet (Page 1 Preview)</span>
+                        {pdfAnalysisResult.page_previews?.[0]?.preview_url && (
+                          <a
+                            href={pdfAnalysisResult.page_previews[0].preview_url.startsWith('http') ? pdfAnalysisResult.page_previews[0].preview_url : `${apiBaseUrl.replace('/api', '')}${pdfAnalysisResult.page_previews[0].preview_url}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="btn btn-secondary btn-sm"
+                          >
+                            🔍 Open Full Resolution
+                          </a>
+                        )}
+                      </div>
+
+                      {pdfAnalysisResult.page_previews?.[0]?.preview_url ? (
+                        <div className="pdf-preview-viewport">
+                          <img
+                            src={pdfAnalysisResult.page_previews[0].preview_url.startsWith('http') ? pdfAnalysisResult.page_previews[0].preview_url : `${apiBaseUrl.replace('/api', '')}${pdfAnalysisResult.page_previews[0].preview_url}`}
+                            alt="Construction Plan Rendered Sheet"
+                            className="pdf-preview-img"
+                          />
+                          <div className="pdf-preview-meta">
+                            <span>Dimensions: {pdfAnalysisResult.page_previews[0].width} &times; {pdfAnalysisResult.page_previews[0].height} px</span>
+                            <span>Resolution: 150 DPI Crisp Render</span>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="pdf-no-preview">No sheet preview generated</div>
+                      )}
+                    </div>
+
+                    {/* Right: Milestone Timeline Schedule */}
+                    <div className="pdf-milestones-card">
+                      <div className="pdf-card-title">
+                        <span>📅 Milestone Schedule & Timeline Evolution</span>
+                        <span className="badge badge-info">{pdfAnalysisResult.timeline_schedule?.milestones?.length || 0} Milestones</span>
+                      </div>
+
+                      <div className="pdf-milestones-list">
+                        {pdfAnalysisResult.timeline_schedule?.milestones?.map((ms, idx) => (
+                          <div key={idx} className="pdf-milestone-item">
+                            <div className="pdf-milestone-left">
+                              <div className="pdf-milestone-phase-num">0{idx + 1}</div>
+                              <div className="pdf-milestone-details">
+                                <div className="pdf-milestone-name">{ms.name}</div>
+                                <div className="pdf-milestone-dates">
+                                  <span>📅 {ms.start_date} &rarr; {ms.end_date}</span>
+                                  {ms.duration_days && <span className="duration-tag">{ms.duration_days} Days</span>}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="pdf-milestone-right">
+                              <span className="status-pill status-in_progress">Active Stage</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Critical Path Box */}
+                      {pdfAnalysisResult.timeline_schedule?.critical_path?.length > 0 && (
+                        <div className="pdf-critical-path-box">
+                          <div className="critical-path-title">🚨 Identified Critical Path Activities</div>
+                          <ul className="critical-path-list">
+                            {pdfAnalysisResult.timeline_schedule.critical_path.map((cp, cIdx) => (
+                              <li key={cIdx}>
+                                <strong>{cp.task || cp.phase}</strong>: {cp.impact || 'Zero float dependency'}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* BIM Structural Elements Extracted Table */}
+                  <div className="pdf-elements-card">
+                    <div className="pdf-card-title">
+                      <span>🏗️ Extracted BIM Structural Elements & Planned Work Windows</span>
+                      <span className="badge badge-success">{pdfAnalysisResult.extracted_elements?.length || 0} Elements Extracted</span>
+                    </div>
+
+                    <div className="table-responsive">
+                      <table className="elements-table">
+                        <thead>
+                          <tr>
+                            <th>Element ID</th>
+                            <th>Element Name</th>
+                            <th>Category</th>
+                            <th>Spatial Zone</th>
+                            <th>Planned Start</th>
+                            <th>Planned Finish</th>
+                            <th>Duration</th>
+                            <th>Expected Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {pdfAnalysisResult.extracted_elements?.map((el, elIdx) => (
+                            <tr key={elIdx}>
+                              <td><code className="element-id-code">{el.id}</code></td>
+                              <td><strong>{el.name}</strong></td>
+                              <td><span className="category-pill">{el.category}</span></td>
+                              <td><span className="zone-badge">{el.spatial_zone}</span></td>
+                              <td>{el.planned_start}</td>
+                              <td>{el.planned_finish}</td>
+                              <td>{el.duration_days ? `${el.duration_days} d` : '-'}</td>
+                              <td>
+                                <span className={`status-pill status-${el.status || 'not_started'}`}>
+                                  {el.status || 'not_started'}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 </div>
               )}
