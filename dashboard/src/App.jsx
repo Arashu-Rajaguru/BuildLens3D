@@ -318,7 +318,9 @@ export default function App() {
   const [pdfSyncSuccess, setPdfSyncSuccess] = useState(null);
   const [applyingPdfSchedule, setApplyingPdfSchedule] = useState(false);
   const [pdfAnalysisStep, setPdfAnalysisStep] = useState('');
-  const pdfInputRef = useRef(null);
+  const [dragActiveZone, setDragActiveZone] = useState(null);
+  const overviewPdfInputRef = useRef(null);
+  const plansPdfInputRef = useRef(null);
 
   useEffect(() => {
     const handleBeforeInstall = (e) => {
@@ -354,10 +356,38 @@ export default function App() {
     }
   };
 
+  // Drag and Drop Helper Handlers
+  const handleDragOver = (e, zone) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (dragActiveZone !== zone) setDragActiveZone(zone);
+  };
+
+  const handleDragLeave = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActiveZone(null);
+  };
 
   // File selections for Dual & Single Plan Verification
   const handleSelectComparisonPlan = (e) => {
     const file = e.target.files?.[0];
+    if (file) {
+      setComparisonPlanFile(file);
+      if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+        setComparisonPlanPreviewUrl('pdf_doc');
+      } else {
+        setComparisonPlanPreviewUrl(URL.createObjectURL(file));
+      }
+      setVerificationResult(null);
+    }
+  };
+
+  const handleDropComparisonPlan = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActiveZone(null);
+    const file = e.dataTransfer?.files?.[0];
     if (file) {
       setComparisonPlanFile(file);
       if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
@@ -378,6 +408,18 @@ export default function App() {
     }
   };
 
+  const handleDropComparisonSite = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActiveZone(null);
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      setComparisonSiteFile(file);
+      setComparisonSitePreviewUrl(URL.createObjectURL(file));
+      setVerificationResult(null);
+    }
+  };
+
   const handleSelectVerificationFile = (e) => {
     const file = e.target.files?.[0];
     if (file) {
@@ -391,8 +433,24 @@ export default function App() {
     }
   };
 
+  const handleDropVerificationFile = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActiveZone(null);
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      setVerificationFile(file);
+      if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+        setVerificationPreviewUrl('pdf_doc');
+      } else {
+        setVerificationPreviewUrl(URL.createObjectURL(file));
+      }
+      setVerificationResult(null);
+    }
+  };
+
   // PDF Plan Analyzer Handlers
-  const handlePdfFileSelect = (e) => {
+  const handlePdfFileSelect = (e, autoAnalyze = false) => {
     if (e.target.files && e.target.files[0]) {
       const f = e.target.files[0];
       if (!f.name.toLowerCase().endsWith('.pdf') && f.type !== 'application/pdf') {
@@ -402,6 +460,29 @@ export default function App() {
       setSelectedPlanPdfFile(f);
       setPdfAnalysisResult(null);
       setPdfSyncSuccess(null);
+      if (autoAnalyze) {
+        handleAnalyzePlanPdf(f);
+      }
+    }
+  };
+
+  const handlePdfDrop = (e, autoAnalyze = true) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActiveZone(null);
+    const files = e.dataTransfer?.files;
+    if (files && files[0]) {
+      const f = files[0];
+      if (!f.name.toLowerCase().endsWith('.pdf') && f.type !== 'application/pdf') {
+        alert("Please drop a valid PDF construction plan (.pdf)");
+        return;
+      }
+      setSelectedPlanPdfFile(f);
+      setPdfAnalysisResult(null);
+      setPdfSyncSuccess(null);
+      if (autoAnalyze) {
+        handleAnalyzePlanPdf(f);
+      }
     }
   };
 
@@ -1262,7 +1343,12 @@ export default function App() {
                 {/* Input Method Grid */}
                 <div className="input-hub-grid">
                   {/* Option 1: PDF Plan & Schedule Analyzer (Primary) */}
-                  <div className="input-card primary-method">
+                  <div
+                    className={`input-card primary-method ${dragActiveZone === 'overview-pdf' ? 'drag-active' : ''}`}
+                    onDragOver={(e) => handleDragOver(e, 'overview-pdf')}
+                    onDragLeave={handleDragLeave}
+                    onDrop={(e) => handlePdfDrop(e, true)}
+                  >
                     <div className="input-card-top">
                       <div className="input-card-icon">📄</div>
                       <h3 className="input-card-heading">
@@ -1270,27 +1356,25 @@ export default function App() {
                         <span className="badge badge-primary">Recommended</span>
                       </h3>
                       <p className="input-card-desc">
-                        Upload your PDF construction plan (Gantt schedule, blueprint, or structural specification). PyMuPDF OCR will parse project milestones, calculate start/finish windows, and map 3D BIM structural elements.
+                        Upload or drag & drop your PDF construction plan (Gantt schedule, blueprint, or structural specification). PyMuPDF OCR will parse project milestones, calculate start/finish windows, and map 3D BIM structural elements.
                       </p>
                     </div>
 
                     <div className="input-card-actions">
                       <input
-                        ref={pdfInputRef}
+                        ref={overviewPdfInputRef}
                         type="file"
                         accept=".pdf,application/pdf"
                         style={{ display: 'none' }}
+                        onClick={(e) => { e.target.value = null; }}
                         onChange={(e) => {
-                          handlePdfFileSelect(e);
-                          if (e.target.files && e.target.files[0]) {
-                            handleAnalyzePlanPdf(e.target.files[0]);
-                          }
+                          handlePdfFileSelect(e, true);
                         }}
                       />
                       <button
                         type="button"
                         className="btn btn-primary input-quick-btn"
-                        onClick={() => pdfInputRef.current && pdfInputRef.current.click()}
+                        onClick={() => overviewPdfInputRef.current && overviewPdfInputRef.current.click()}
                         disabled={analyzingPdf}
                       >
                         {analyzingPdf ? '⏳ Analyzing Construction Plan...' : '📁 Upload & Analyze Plan PDF'}
@@ -1633,20 +1717,35 @@ export default function App() {
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px', gridColumn: '1 / -1' }}>
                       {/* Step 1: Upload Construction Plan */}
                       <div
-                        className={`file-dropzone ${comparisonPlanPreviewUrl ? 'has-file' : ''}`}
+                        className={`file-dropzone ${comparisonPlanPreviewUrl ? 'has-file' : ''} ${dragActiveZone === 'comp-plan' ? 'drag-active' : ''}`}
                         onClick={() => comparisonPlanInputRef.current?.click()}
-                        style={{ border: comparisonPlanPreviewUrl ? '2px solid #38bdf8' : '2px dashed rgba(56, 189, 248, 0.4)', background: 'rgba(56, 189, 248, 0.03)' }}
+                        onDragOver={(e) => handleDragOver(e, 'comp-plan')}
+                        onDragLeave={handleDragLeave}
+                        onDrop={handleDropComparisonPlan}
+                        style={{ border: comparisonPlanPreviewUrl ? '2px solid #38bdf8' : (dragActiveZone === 'comp-plan' ? '2px dashed #38bdf8' : '2px dashed rgba(56, 189, 248, 0.4)'), background: dragActiveZone === 'comp-plan' ? 'rgba(56, 189, 248, 0.12)' : 'rgba(56, 189, 248, 0.03)' }}
                       >
                         <input
                           type="file"
                           ref={comparisonPlanInputRef}
                           accept="image/*,.pdf"
+                          onClick={(e) => { e.target.value = null; }}
                           onChange={handleSelectComparisonPlan}
                           style={{ display: 'none' }}
                         />
                         {comparisonPlanPreviewUrl ? (
                           <div className="preview-container">
-                            <img src={comparisonPlanPreviewUrl} alt="Construction Plan" className="preview-thumbnail" />
+                            {comparisonPlanPreviewUrl === 'pdf_doc' ? (
+                              <div className="pdf-doc-preview-box">
+                                <div style={{ fontSize: '2.4rem', marginBottom: '6px' }}>📄</div>
+                                <div style={{ fontWeight: 800, color: '#38bdf8', fontSize: '0.95rem' }}>PDF Construction Plan Attached</div>
+                                <div style={{ fontSize: '0.78rem', color: '#94a3b8', marginTop: '4px' }}>{comparisonPlanFile?.name}</div>
+                                <div style={{ marginTop: '8px', fontSize: '0.72rem', background: 'rgba(56, 189, 248, 0.2)', color: '#38bdf8', padding: '3px 8px', borderRadius: '4px', display: 'inline-block' }}>
+                                  PyMuPDF OCR Ready
+                                </div>
+                              </div>
+                            ) : (
+                              <img src={comparisonPlanPreviewUrl} alt="Construction Plan" className="preview-thumbnail" />
+                            )}
                             <div className="change-file-overlay">
                               <span>🔄 Change Construction Plan</span>
                               <span style={{ fontSize: '0.75rem', opacity: 0.9 }}>({comparisonPlanFile?.name})</span>
@@ -1656,9 +1755,9 @@ export default function App() {
                           <div className="dropzone-content">
                             <div style={{ fontSize: '1.8rem', marginBottom: '6px' }}>📐</div>
                             <div className="dropzone-title" style={{ color: '#38bdf8', fontWeight: 800 }}>Step 1: Upload Construction Plan</div>
-                            <div className="dropzone-sub">Upload 2D CAD Blueprint, Floor Plan, or Structural Drawing</div>
+                            <div className="dropzone-sub">Drop or Click to upload 2D CAD Blueprint, Floor Plan, or Structural PDF</div>
                             <div style={{ marginTop: '8px', fontSize: '0.75rem', background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', padding: '3px 8px', borderRadius: '4px', display: 'inline-block' }}>
-                              Required: 2D Plan
+                              Required: 2D Plan (.pdf, .jpg, .png)
                             </div>
                           </div>
                         )}
@@ -1666,14 +1765,18 @@ export default function App() {
 
                       {/* Step 2: Upload Corresponding Building Image */}
                       <div
-                        className={`file-dropzone ${comparisonSitePreviewUrl ? 'has-file' : ''}`}
+                        className={`file-dropzone ${comparisonSitePreviewUrl ? 'has-file' : ''} ${dragActiveZone === 'comp-site' ? 'drag-active' : ''}`}
                         onClick={() => comparisonSiteInputRef.current?.click()}
-                        style={{ border: comparisonSitePreviewUrl ? '2px solid #10b981' : '2px dashed rgba(16, 185, 129, 0.4)', background: 'rgba(16, 185, 129, 0.03)' }}
+                        onDragOver={(e) => handleDragOver(e, 'comp-site')}
+                        onDragLeave={handleDragLeave}
+                        onDrop={handleDropComparisonSite}
+                        style={{ border: comparisonSitePreviewUrl ? '2px solid #10b981' : (dragActiveZone === 'comp-site' ? '2px dashed #10b981' : '2px dashed rgba(16, 185, 129, 0.4)'), background: dragActiveZone === 'comp-site' ? 'rgba(16, 185, 129, 0.12)' : 'rgba(16, 185, 129, 0.03)' }}
                       >
                         <input
                           type="file"
                           ref={comparisonSiteInputRef}
-                          accept="image/*,.pdf"
+                          accept="image/*"
+                          onClick={(e) => { e.target.value = null; }}
                           onChange={handleSelectComparisonSite}
                           style={{ display: 'none' }}
                         />
@@ -1689,9 +1792,9 @@ export default function App() {
                           <div className="dropzone-content">
                             <div style={{ fontSize: '1.8rem', marginBottom: '6px' }}>📸</div>
                             <div className="dropzone-title" style={{ color: '#10b981', fontWeight: 800 }}>Step 2: Upload Corresponding Building Image</div>
-                            <div className="dropzone-sub">Upload On-Site Physical Photo, Drone Survey, or Field Capture</div>
+                            <div className="dropzone-sub">Drop or Click to upload On-Site Photo, Drone Survey, or Field Capture</div>
                             <div style={{ marginTop: '8px', fontSize: '0.75rem', background: 'rgba(16, 185, 129, 0.15)', color: '#10b981', padding: '3px 8px', borderRadius: '4px', display: 'inline-block' }}>
-                              Required: Physical Photo
+                              Required: Physical Photo (.jpg, .png)
                             </div>
                           </div>
                         )}
@@ -1700,19 +1803,34 @@ export default function App() {
                   ) : (
                     /* SINGLE FILE MODE */
                     <div
-                      className={`file-dropzone ${verificationPreviewUrl ? 'has-file' : ''}`}
+                      className={`file-dropzone ${verificationPreviewUrl ? 'has-file' : ''} ${dragActiveZone === 'single-verif' ? 'drag-active' : ''}`}
                       onClick={() => verificationInputRef.current?.click()}
+                      onDragOver={(e) => handleDragOver(e, 'single-verif')}
+                      onDragLeave={handleDragLeave}
+                      onDrop={handleDropVerificationFile}
                     >
                       <input
                         type="file"
                         ref={verificationInputRef}
                         accept="image/*,.pdf"
+                        onClick={(e) => { e.target.value = null; }}
                         onChange={handleSelectVerificationFile}
                         style={{ display: 'none' }}
                       />
                       {verificationPreviewUrl ? (
                         <div className="preview-container">
-                          <img src={verificationPreviewUrl} alt="Selected Upload" className="preview-thumbnail" />
+                          {verificationPreviewUrl === 'pdf_doc' ? (
+                            <div className="pdf-doc-preview-box">
+                              <div style={{ fontSize: '2.4rem', marginBottom: '6px' }}>📄</div>
+                              <div style={{ fontWeight: 800, color: '#38bdf8', fontSize: '0.95rem' }}>PDF Plan / Blueprint Attached</div>
+                              <div style={{ fontSize: '0.78rem', color: '#94a3b8', marginTop: '4px' }}>{verificationFile?.name}</div>
+                              <div style={{ marginTop: '8px', fontSize: '0.72rem', background: 'rgba(56, 189, 248, 0.2)', color: '#38bdf8', padding: '3px 8px', borderRadius: '4px', display: 'inline-block' }}>
+                                PyMuPDF Vector Ready
+                              </div>
+                            </div>
+                          ) : (
+                            <img src={verificationPreviewUrl} alt="Selected Upload" className="preview-thumbnail" />
+                          )}
                           <div className="change-file-overlay">
                             <span>🔄 Click or Tap to Choose Different Image / Plan</span>
                             <span style={{ fontSize: '0.75rem', opacity: 0.8 }}>({verificationFile?.name})</span>
@@ -1721,8 +1839,8 @@ export default function App() {
                       ) : (
                         <div className="dropzone-content">
                           <div className="dropzone-icon">📁</div>
-                          <div className="dropzone-title">Click or Tap to Upload Single Plan or Photo</div>
-                          <div className="dropzone-sub">Supports JPEG, PNG, WEBP, or Architectural Drawings</div>
+                          <div className="dropzone-title">Drop or Click to Upload Single Plan or Photo</div>
+                          <div className="dropzone-sub">Supports JPEG, PNG, WEBP, or Architectural PDF Drawings</div>
                         </div>
                       )}
                     </div>
@@ -2196,15 +2314,19 @@ export default function App() {
                 {/* Upload Zone & Action Controls */}
                 <div className="pdf-upload-panel">
                   <div
-                    className={`pdf-dropzone ${selectedPlanPdfFile ? 'has-file' : ''}`}
-                    onClick={() => pdfInputRef.current && pdfInputRef.current.click()}
+                    className={`pdf-dropzone ${selectedPlanPdfFile ? 'has-file' : ''} ${dragActiveZone === 'pdf-tab' ? 'drag-active' : ''}`}
+                    onClick={() => plansPdfInputRef.current && plansPdfInputRef.current.click()}
+                    onDragOver={(e) => handleDragOver(e, 'pdf-tab')}
+                    onDragLeave={handleDragLeave}
+                    onDrop={(e) => handlePdfDrop(e, true)}
                   >
                     <input
-                      ref={pdfInputRef}
+                      ref={plansPdfInputRef}
                       type="file"
                       accept=".pdf,application/pdf"
                       style={{ display: 'none' }}
-                      onChange={handlePdfFileSelect}
+                      onClick={(e) => { e.target.value = null; }}
+                      onChange={(e) => handlePdfFileSelect(e, true)}
                     />
                     <div className="pdf-dropzone-icon">📁</div>
                     {selectedPlanPdfFile ? (
@@ -2219,7 +2341,7 @@ export default function App() {
                           style={{ marginTop: '0.5rem' }}
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (pdfInputRef.current) pdfInputRef.current.click();
+                            if (plansPdfInputRef.current) plansPdfInputRef.current.click();
                           }}
                         >
                           🔄 Choose Different PDF
@@ -3442,6 +3564,7 @@ export default function App() {
                     accept="image/*"
                     className="form-input"
                     style={{ padding: '6px' }}
+                    onClick={(e) => { e.target.value = null; }}
                     required
                   />
                   <input
